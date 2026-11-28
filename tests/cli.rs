@@ -27,6 +27,10 @@ struct Hits {
 /// Serves `FEED` with an `ETag` at `/feed.xml`, 304 when the client already
 /// has it, 500 at any other path.
 fn serve() -> (String, Arc<Hits>) {
+    serve_with_live_site(None)
+}
+
+fn serve_with_live_site(published: Option<std::path::PathBuf>) -> (String, Arc<Hits>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let hits = Arc::new(Hits::default());
@@ -42,7 +46,27 @@ fn serve() -> (String, Arc<Hits>) {
                 }
                 head.push(line.to_lowercase());
             }
-            let response = if !head[0].starts_with("get /feed.xml ") {
+            let path = head[0].split_whitespace().nth(1).unwrap();
+            let response = if let Some(dir) = &published
+                && path != "/feed.xml"
+            {
+                std::fs::read_to_string(dir.join(path.trim_start_matches('/'))).map_or_else(
+                    |_| "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+                    |xml| {
+                        // Like Cloudflare's static assets: a content-hash ETag.
+                        let mut hasher = std::hash::DefaultHasher::new();
+                        std::hash::Hash::hash(&xml, &mut hasher);
+                        let etag = format!("\"{:x}\"", std::hash::Hasher::finish(&hasher));
+                        if head.contains(&format!("if-none-match: {etag}")) {
+                            counted.not_modified.fetch_add(1, Ordering::SeqCst);
+                            format!("HTTP/1.1 304 Not Modified\r\netag: {etag}\r\nconnection: close\r\n\r\n")
+                        } else {
+                            counted.full.fetch_add(1, Ordering::SeqCst);
+                            format!("HTTP/1.1 200 OK\r\netag: {etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{xml}", xml.len())
+                        }
+                    },
+                )
+            } else if path != "/feed.xml" {
                 "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
             } else if head.iter().any(|line| line == "if-none-match: \"v1\"") {
                 counted.not_modified.fetch_add(1, Ordering::SeqCst);
@@ -58,6 +82,88 @@ fn serve() -> (String, Arc<Hits>) {
         }
     });
     (base, hits)
+}
+
+#[test]
+#[cfg(unix)]
+fn refresh_gates_the_upload_against_live_feeds_not_the_poll_cache() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let live = dir.join("live");
+    let (base, hits) = serve_with_live_site(Some(live.clone()));
+    write_config(dir, &[("Beastie", format!("{base}/feed.xml"))]);
+    std::fs::write(dir.join("launchbay.toml"), format!(
+        "[[targets]]\nname='production'\n[targets.cloudflare]\nverify_url='{base}'\nconfig='worker/wrangler.json'\n"
+    )).unwrap();
+    assert!(build(dir).status.success());
+    std::fs::rename(dir.join("public"), &live).unwrap();
+
+    // Never use a real uploader. A failed publication must remain retryable.
+    let fake = dir.join("bunx");
+    std::fs::write(&fake, "#!/bin/sh\necho \"$@\" >> uploads\nexit 7\n").unwrap();
+    std::fs::set_permissions(fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let refresh = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_planet"))
+            .current_dir(dir)
+            .env("PATH", dir)
+            .arg("refresh")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let uploads = dir.join("uploads");
+    let unchanged = refresh(&["--deploy"]);
+    assert!(unchanged.status.success(), "{}", text(&unchanged.stderr));
+    assert!(text(&unchanged.stdout).contains("Skipping deploy"));
+    assert!(!uploads.exists());
+
+    // Production copies are revalidated, not downloaded again.
+    let (full, revalidated) =
+        (hits.full.load(Ordering::SeqCst), hits.not_modified.load(Ordering::SeqCst));
+    let again = refresh(&[]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(text(&again.stdout).contains("Skipping deploy"));
+    assert_eq!(hits.full.load(Ordering::SeqCst), full);
+    assert!(hits.not_modified.load(Ordering::SeqCst) > revalidated + 1);
+
+    // Simulate an earlier publication without the post; repeated polls get a 304.
+    let atom = live.join("atom.xml");
+    let original = std::fs::read_to_string(&atom).unwrap();
+    let mut empty = original.clone();
+    empty.replace_range(empty.find("<entry>").unwrap()..empty.find("</entry>").unwrap() + 8, "");
+    std::fs::write(&atom, empty).unwrap();
+    let preview = refresh(&[]);
+    assert!(preview.status.success(), "{}", text(&preview.stderr));
+    assert!(text(&preview.stdout).contains("published 2026-11-02"));
+    assert!(text(&preview.stdout).contains("Preview only"));
+    assert!(!uploads.exists());
+
+    for _ in 0..2 {
+        let failed = refresh(&["--deploy"]);
+        assert!(!failed.status.success());
+        assert!(text(&failed.stderr).contains("wrangler deploy failed"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&uploads).unwrap(),
+        "wrangler deploy --config worker/wrangler.json\n".repeat(2)
+    );
+    std::fs::remove_file(&uploads).unwrap();
+
+    std::fs::write(&atom, original).unwrap();
+    std::fs::remove_file(live.join("tags/openbsd/atom.xml")).unwrap();
+    std::fs::write(live.join("opml.xml"), "<opml><body/></opml>").unwrap();
+    let sources = refresh(&[]);
+    assert!(sources.status.success());
+    assert!(text(&sources.stdout).contains("+ Source: Beastie"));
+    assert!(text(&sources.stdout).contains("tags/openbsd/atom.xml, opml.xml"));
+
+    std::fs::write(live.join("opml.xml"), "<html/>").unwrap();
+    let bad = refresh(&["--deploy"]);
+    assert!(!bad.status.success());
+    assert!(text(&bad.stderr).contains("expected an OPML"));
+    assert!(!uploads.exists());
 }
 
 fn write_config(dir: &Path, feeds: &[(&str, String)]) {

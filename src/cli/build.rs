@@ -39,14 +39,20 @@ impl RunAsyncWith<&App> for Build {
 
     async fn run_async_with(self, app: &App) -> Self::Output {
         let config = Config::load(&app.config)?;
+        self.run(&config).await
+    }
+}
+
+impl Build {
+    pub(super) async fn run(&self, config: &Config) -> anyhow::Result<()> {
         let mut state = State::load(&self.state)?;
         let now = Timestamp::now();
 
         if !self.offline {
-            refresh(&config, &mut state, now, self.force).await;
+            refresh(config, &mut state, now, self.force).await;
             state.save(&self.state)?;
         }
-        let posts = render(&config, &state, &self.out, now).await?;
+        let posts = render(config, &state, &self.out, now).await?;
 
         let mut failing = 0;
         for source in &config.feeds {

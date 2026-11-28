@@ -18,6 +18,28 @@ cargo build --release
 subscription list) and `status.html` (per-feed health) into `--out`, and keeps
 what it needs between runs in `--state` (`state.json`).
 
+## Check for posts before deploying
+
+For routine production feed updates, run the Rust CLI from the checkout (it
+reads the `production` target in `launchbay.toml`):
+
+```sh
+planet refresh           # poll, list changes versus production, never deploy
+planet refresh --deploy  # poll and publish only if different (uses bunx wrangler)
+```
+
+The check lists posts **new to the combined feed** with their original publication
+dates. An old post newly included is not a newly published post. It also catches
+edits, removals, changes confined to a topic feed, and changes to the OPML source
+list. Poll timestamps, cache validators, and status-page updates alone do not
+trigger a deployment. The local cache is still saved. A failed live comparison
+stops the deploy; a failed upload is checked against production again next run.
+Production copies are kept in `published.json` and revalidated with their
+`ETag`/`Last-Modified`, so an unchanged file costs a 304, not a download.
+
+Use a normal release for template, stylesheet, or Worker-only changes. Run only
+one refresh/build at a time in the same checkout.
+
 ## Adding a feed
 
 To suggest a feed without editing the configuration, see

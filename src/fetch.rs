@@ -76,7 +76,11 @@ pub async fn fetch(
         .into_iter()
         .filter_map(|(name, value)| Some((name, value.as_deref()?)))
         .fold(
-            client.get(url).header("user-agent", user_agent).header("accept", ACCEPT),
+            client
+                .get(url)
+                .header("user-agent", user_agent)
+                .header("accept", ACCEPT)
+                .header("cache-control", "no-cache"),
             |request, (name, value)| request.header(name, value),
         )
         .send_with_timeout(REQUEST_TIMEOUT)

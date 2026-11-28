@@ -5,6 +5,7 @@
 
 mod build;
 mod check;
+mod refresh;
 
 use std::path::PathBuf;
 
@@ -12,6 +13,7 @@ use usage_rs::{Cli, Subcommands};
 
 pub use build::Build;
 pub use check::Check;
+pub use refresh::Refresh;
 
 /// Aggregate feeds into a static planet site
 #[derive(Cli, Debug)]
@@ -31,6 +33,7 @@ pub enum Commands {
     Build(Build),
     #[usage(run)]
     Check(Check),
+    Refresh(Refresh),
 }
 
 #[cfg(test)]

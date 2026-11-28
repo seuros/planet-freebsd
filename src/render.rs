@@ -33,6 +33,10 @@ const DISTROS: &[(&str, &str)] = &[
     ("openbsd", "#795600"),
 ];
 
+pub fn feed_topics() -> impl Iterator<Item = Option<&'static str>> {
+    std::iter::once(None).chain(DISTROS.iter().map(|&(tag, _)| Some(tag)))
+}
+
 fn distro(tag: &str) -> Option<&'static str> {
     let tag = tag.trim();
     if tag.eq_ignore_ascii_case("dragonfly-bsd") {
@@ -72,7 +76,7 @@ impl Post {
         if self.publication_confirmed { self.published } else { self.first_seen }
     }
 
-    fn rank(&self) -> std::cmp::Reverse<(bool, Timestamp)> {
+    const fn rank(&self) -> std::cmp::Reverse<(bool, Timestamp)> {
         std::cmp::Reverse((self.publication_confirmed, self.display_date()))
     }
 
@@ -245,11 +249,14 @@ fn atom_entry(entry: &Entry<'_>, distro_scheme: &str, source_scheme: &str) -> Op
     // RSS guids are free text; Atom ids must be IRIs. The link is one.
     let id = Uri::parse(post.id.as_str()).unwrap_or_else(|_| link.clone());
     let feed_name = &entry.source.name;
-    let mut item =
-        AtomEntry::new(id, html(&post.title_html), post.revised.unwrap_or(post.display_date()))
-            .with_author(AtomPerson::new(post.display_author().unwrap_or(feed_name)))
-            .with_link(AtomLink::alternate(link))
-            .with_summary(html(&post.excerpt_html));
+    let mut item = AtomEntry::new(
+        id,
+        html(&post.title_html),
+        post.revised.unwrap_or_else(|| post.display_date()),
+    )
+    .with_author(AtomPerson::new(post.display_author().unwrap_or(feed_name)))
+    .with_link(AtomLink::alternate(link))
+    .with_summary(html(&post.excerpt_html));
     if post.publication_confirmed {
         item = item.with_published(post.published);
     }
@@ -341,7 +348,7 @@ pub async fn render(
     write_atomic(&out.join("atom.css"), include_bytes!("../templates/atom.css"))?;
     write_atomic(&out.join("planet.svg"), include_bytes!("../templates/planet.svg"))?;
     let mut count = 0;
-    for topic in std::iter::once(None).chain(DISTROS.iter().map(|&(tag, _)| Some(tag))) {
+    for topic in feed_topics() {
         let entries = select(config, state, now, topic);
         let dir = topic.map_or_else(|| out.to_owned(), |tag| out.join("tags").join(tag));
         let root = if topic.is_some() { "../../" } else { "" };

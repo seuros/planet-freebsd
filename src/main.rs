@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod fetch;
 mod ingest;
+mod published;
 mod refresh;
 mod render;
 mod state;
