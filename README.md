@@ -31,11 +31,12 @@ planet refresh --deploy  # poll and publish only if different (uses bunx wrangle
 The check lists posts **new to the combined feed** with their original publication
 dates. An old post newly included is not a newly published post. It also catches
 edits, removals, changes confined to a topic feed, and changes to the OPML source
-list. Poll timestamps, cache validators, and status-page updates alone do not
-trigger a deployment. The local cache is still saved. A failed live comparison
-stops the deploy; a failed upload is checked against production again next run.
-Production copies are kept in `published.json` and revalidated with their
-`ETag`/`Last-Modified`, so an unchanged file costs a 304, not a download.
+list. Poll timestamps, entry revision times, cache validators, and status-page
+updates alone do not trigger a deployment. The local cache is still saved. A
+failed live comparison stops the deploy; a failed upload is checked against
+production again next run. Production copies are kept in `published.json` and
+revalidated with their `ETag`/`Last-Modified`, so an unchanged file costs a
+304, not a download.
 
 Use a normal release for template, stylesheet, or Worker-only changes. Run only
 one refresh/build at a time in the same checkout.

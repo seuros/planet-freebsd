@@ -1,12 +1,13 @@
 //! Compare what the build would publish with what readers can already subscribe to.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Cursor,
     path::Path,
 };
 
 use anyhow::{Context, bail, ensure};
+use jiff::Timestamp;
 use rama::http::client::DefaultHttpWebClient;
 use rama::http::protocols::rss::{AtomEntry, AtomFeed, AtomFeedStream};
 use rama::net::uri::Uri;
@@ -26,22 +27,44 @@ fn identity(entry: &AtomEntry) -> (Option<&Uri>, &Uri) {
     (entry.source.as_ref().and_then(|source| source.id.as_ref()), &entry.id)
 }
 
+/// The feed as a reader sees it. `updated` only says when a publisher last
+/// touched an entry: continuous builds and re-saved posts bump it without
+/// changing anything to read. Empty feeds also put the build time there.
+fn readable(mut feed: AtomFeed) -> AtomFeed {
+    feed.updated = Timestamp::UNIX_EPOCH;
+    for entry in &mut feed.entries {
+        entry.updated = Timestamp::UNIX_EPOCH;
+    }
+    feed
+}
+
+/// Whether the build differs from the live feed in anything but `updated`
+/// times. For the combined feed, also print which posts are new, edited or
+/// gone.
 async fn atom_changed(live: String, local: String, combined: bool) -> anyhow::Result<bool> {
-    let mut old = atom(live).await?;
-    let new = atom(local).await?;
+    let old = readable(atom(live).await?);
+    let new = readable(atom(local).await?);
     ensure!(old.id == new.id, "live feed ID does not match the build");
     if combined {
-        let known: HashSet<_> = old.entries.iter().map(identity).collect();
-        for entry in new.entries.iter().filter(|entry| !known.contains(&identity(entry))) {
-            let date = entry.published.map_or_else(
-                || "date unknown".to_owned(),
-                |at| format!("published {}", at.strftime("%Y-%m-%d")),
-            );
-            println!("  + {} ({date})", entry.title.value);
+        let before: HashMap<_, _> = old.entries.iter().map(|e| (identity(e), e)).collect();
+        let after: HashSet<_> = new.entries.iter().map(identity).collect();
+        for entry in &new.entries {
+            match before.get(&identity(entry)) {
+                None => {
+                    let date = entry.published.map_or_else(
+                        || "date unknown".to_owned(),
+                        |at| format!("published {}", at.strftime("%Y-%m-%d")),
+                    );
+                    println!("  + {} ({date})", entry.title.value);
+                }
+                Some(previous) if *previous != entry => println!("  ~ {}", entry.title.value),
+                Some(_) => {}
+            }
+        }
+        for entry in old.entries.iter().filter(|entry| !after.contains(&identity(entry))) {
+            println!("  - {}", entry.title.value);
         }
     }
-    // Empty feeds use the build time here. Entry dates and ordering still count.
-    old.updated = new.updated;
     Ok(old != new)
 }
 
