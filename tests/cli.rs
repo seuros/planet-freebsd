@@ -47,41 +47,50 @@ fn serve_with_live_site(published: Option<std::path::PathBuf>) -> (String, Arc<H
                 head.push(line.to_lowercase());
             }
             let path = head[0].split_whitespace().nth(1).unwrap();
-            let response = if let Some(dir) = &published
-                && path != "/feed.xml"
-            {
+            let response = if path == "/feed.xml" {
+                conditional(
+                    &head,
+                    &counted,
+                    "\"v1\"",
+                    "content-type: application/rss+xml\r\n",
+                    FEED,
+                )
+            } else if let Some(dir) = &published {
                 std::fs::read_to_string(dir.join(path.trim_start_matches('/'))).map_or_else(
-                    |_| "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+                    |_| reply("404 Not Found", "", ""),
                     |xml| {
                         // Like Cloudflare's static assets: a content-hash ETag.
                         let mut hasher = std::hash::DefaultHasher::new();
                         std::hash::Hash::hash(&xml, &mut hasher);
                         let etag = format!("\"{:x}\"", std::hash::Hasher::finish(&hasher));
-                        if head.contains(&format!("if-none-match: {etag}")) {
-                            counted.not_modified.fetch_add(1, Ordering::SeqCst);
-                            format!("HTTP/1.1 304 Not Modified\r\netag: {etag}\r\nconnection: close\r\n\r\n")
-                        } else {
-                            counted.full.fetch_add(1, Ordering::SeqCst);
-                            format!("HTTP/1.1 200 OK\r\netag: {etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{xml}", xml.len())
-                        }
+                        conditional(&head, &counted, &etag, "", &xml)
                     },
                 )
-            } else if path != "/feed.xml" {
-                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
-            } else if head.iter().any(|line| line == "if-none-match: \"v1\"") {
-                counted.not_modified.fetch_add(1, Ordering::SeqCst);
-                "HTTP/1.1 304 Not Modified\r\netag: \"v1\"\r\nconnection: close\r\n\r\n".to_string()
             } else {
-                counted.full.fetch_add(1, Ordering::SeqCst);
-                format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/rss+xml\r\netag: \"v1\"\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{FEED}",
-                    FEED.len()
-                )
+                reply("500 Internal Server Error", "", "")
             };
             stream.write_all(response.as_bytes()).unwrap();
         }
     });
     (base, hits)
+}
+
+fn reply(status: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// 304 when the request already holds `etag`, else `body`; counted in `hits`.
+fn conditional(head: &[String], hits: &Hits, etag: &str, headers: &str, body: &str) -> String {
+    if head.contains(&format!("if-none-match: {etag}")) {
+        hits.not_modified.fetch_add(1, Ordering::SeqCst);
+        reply("304 Not Modified", &format!("etag: {etag}\r\n"), "")
+    } else {
+        hits.full.fetch_add(1, Ordering::SeqCst);
+        reply("200 OK", &format!("{headers}etag: {etag}\r\n"), body)
+    }
 }
 
 #[test]
