@@ -15,11 +15,11 @@ path = "src/main.rs"
 ammonia = "4.2.5"
 anyhow = "1.0.104"
 askama = "0.16.1"
-chrono-machines = { version = "0.11", features = ["async"] }
-jiff = { version = "0.2", features = ["serde"] }
+chrono-machines = "0.13"
+jiff = { version = "1", features = ["serde"] }
 # rustls on ring: aws-lc-sys does not build on FreeBSD. `rss` is rama's own
 # RSS 2.0 / Atom 1.0 reader and writer, so no separate feed parser.
-rama = { version = "0.4.0", features = ["http-backend", "dns", "tcp", "rustls", "ring", "rss"] }
+rama = { version = "0.5.0", features = ["http-backend", "dns", "tcp", "rustls", "ring", "rss"] }
 # Read the published OPML subscription list.
 roxmltree = { version = "0.21.2", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }

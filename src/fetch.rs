@@ -1,9 +1,11 @@
 //! Polite feed download: conditional GET, a size cap, a timeout, and retries
 //! on failures that asking again can fix.
 
+use std::hash::{BuildHasher, RandomState};
+use std::num::NonZeroU8;
 use std::time::Duration;
 
-use chrono_machines::{AsyncRetryable, ExponentialBackoff};
+use chrono_machines::{Exponential, Retry};
 use rama::error::BoxError;
 use rama::http::body::CollectOptions;
 use rama::http::client::DefaultHttpWebClient;
@@ -13,7 +15,13 @@ use rama::http::{BodyExtractExt, HeaderMap, StatusCode};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Feeds are a few hundred kilobytes; anything past this is not a feed.
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
-const ATTEMPTS: u8 = 3;
+const ATTEMPTS: NonZeroU8 = NonZeroU8::new(3).unwrap();
+/// 500 ms, doubling, capped at 10 s, full jitter.
+const BACKOFF: Exponential =
+    match Exponential::new(Duration::from_millis(500), 2.0, Duration::from_secs(10), 1.0) {
+        Some(shape) => shape,
+        None => panic!("invalid backoff"),
+    };
 const ACCEPT: &str =
     "application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.8";
 
@@ -117,11 +125,19 @@ pub async fn fetch_with_retry(
     url: &str,
     known: &Validators,
 ) -> Result<Fetched, FetchError> {
-    (|| fetch(client, user_agent, url, known))
-        .retry_async(ExponentialBackoff::default().max_attempts(ATTEMPTS).base_delay_ms(500))
-        .when(FetchError::is_transient)
-        .call_async(|ms| tokio::time::sleep(Duration::from_millis(ms)))
-        .await
-        .map(chrono_machines::RetryOutcome::into_inner)
-        .map_err(chrono_machines::RetryError::into_cause)
+    let mut retry = Retry::new(BACKOFF.into(), Some(ATTEMPTS));
+    loop {
+        match fetch(client, user_agent, url, known).await {
+            Err(error) if error.is_transient() => match retry.failed(jitter_draw()) {
+                Ok(delay) => tokio::time::sleep(delay).await,
+                Err(_) => return Err(error),
+            },
+            outcome => return outcome,
+        }
+    }
+}
+
+/// A uniform `u64` for backoff jitter, from std's per-process random keys.
+fn jitter_draw() -> u64 {
+    RandomState::new().hash_one(0_u8)
 }
