@@ -360,3 +360,9 @@ tags = ["openbsd", "personal"]
 require_categories = ["openbsd"]
 url = "https://jcs.org/rss"
 site = "https://jcs.org/"
+
+[[feed]]
+name = "Interface Craft"
+tags = ["freebsd", "personal"]
+url = "https://interfacecraft.online/tags/freebsd/index.xml"
+site = "https://interfacecraft.online/"
