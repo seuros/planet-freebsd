@@ -27,6 +27,7 @@ const DISTROS: &[(&str, &str)] = &[
     ("freebsd", "#963632"),
     ("ghostbsd", "#17676b"),
     ("hardenedbsd", "#315940"),
+    ("hyprbsd", "#ce4711"),
     ("midnightbsd", "#593d80"),
     ("netbsd", "#99430f"),
     ("nextbsd", "#344761"),
